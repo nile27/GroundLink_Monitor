@@ -63,7 +63,33 @@ GroundLink.Tests/           xUnit 테스트 (요약·원본 비교, 조회 시�
 
 ### 1. DB
 - SQL Server Express 인스턴스 `localhost\SQLEXPRESS`, 데이터베이스 `MonitorDB`
-- 원본 테이블 `Telemetry` 필요 [채우기: 생성 스크립트 위치]
+- 원본 테이블 `Telemetry`는 아래 SQL로 직접 만듦 (SSMS 등에서 실행)
+
+```sql
+IF DB_ID('MonitorDB') IS NULL
+    CREATE DATABASE MonitorDB;
+GO
+USE MonitorDB;
+GO
+
+CREATE TABLE dbo.Telemetry (
+    Id          BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,  -- 줄 번호
+    SatelliteId VARCHAR(16)  NOT NULL,                      -- 위성 ID (예: SAT-001)
+    RecordedAt  DATETIME2(3) NOT NULL,                      -- 위성 측정 시각 (ms 단위)
+    Battery     FLOAT        NOT NULL,                      -- 배터리 잔량 (%)
+    Temperature FLOAT        NOT NULL,                      -- 배터리 온도 (°C)
+    Source      TINYINT      NOT NULL
+        CONSTRAINT DF_Telemetry_Source DEFAULT 1            -- 1 = 더미, 2 = 수신
+);
+GO
+
+-- 위성·시각 중복 저장 방지 + 기간 조회용 (배터리·온도 포함)
+CREATE UNIQUE INDEX UX_Telemetry_Sat_Time
+    ON dbo.Telemetry (SatelliteId, RecordedAt)
+    INCLUDE (Battery, Temperature)
+    WITH (IGNORE_DUP_KEY = ON);
+GO
+```
 - 하루 요약 테이블 `TelemetryDaily`는 앱이 처음 실행될 때 자동으로 만듦
 - 연결 문자열: `GroundLink/MainWindow.xaml.cs`
 
@@ -92,7 +118,7 @@ dotnet test
 
 ### 1. 시뮬레이터 송신 주기 오차 → 시각 정렬
 - **문제**: 16시간 수신 후 예상보다 약 677건 적음, 가끔 바로 앞 줄과 2초 간격
-- **원인**: `Thread.Sleep(1000)`은 최소 1초를 쉬고 작업 시간도 더해져 약 1,012 ms마다 송신 → 오차가 쌓임
+- **원인**: `Thread.Sleep(1000)`은 최소 1초를 쉬고 작업 시간도 더해져 평균 약 1,011 ms마다 송신 → 오차가 쌓임
 - **해결**: 매초 윈도우 시계 .500을 목표로 잡고, 남은 시간(목표 − 현재)만큼 대기 후 송신
   - 윈도우 시스템 클록 해상도(약 15 ms) 때문에 깨어나는 시점이 흔들리므로, 초의 한가운데(.500)에 두어 초 단위가 바뀌지 않게 함
 
@@ -106,7 +132,7 @@ dotnet test
 - 동기·비동기 대기 결과가 같음 → 핵심은 대기 방식이 아니라 매번 남은 시간을 계산하는 것
 
 ### 2. 한 달 조회가 느림 → 하루 요약 테이블
-- **문제**: 한 달 조회 때마다 원본 약 257만 줄을 집계
+- **문제**: 한 달 조회 때마다 원본 약 259만 줄(2,592,286줄)을 집계
 - **해결**: 날짜별 건수·합계·최저·최고를 `TelemetryDaily`에 미리 저장, 1주일·한 달은 요약 테이블에서 조회
 
 | | 이전 | 이후 |
@@ -122,7 +148,10 @@ dotnet test
 - **해결**: `ConnectAsync` + 3초 제한, 실패 이유는 상단 상태 바에 표시
 
 ### 4. 수신 중 UI 멈춤 → 수신 전용 스레드
-- [채우기: 개발 일지 T-09 내용과 수치]
+- **문제**: 시뮬레이터 연결 후 창이 멈춤 (값은 `--`), 멈춘 창을 클릭하면 "응답 없음"
+- **원인**: 다음 줄이 올 때까지 기다리는(블로킹) `ReadLine()`을 UI 스레드에서 호출
+- **해결**: 수신 전용 스레드(`IsBackground`)에서 한 줄씩 받고, 화면 값만 `Dispatcher.InvokeAsync`로 UI 스레드에 넘김
+- **결과**: UI 최대 멈춤(50 ms 타이머 간격으로 측정) 분리 후 123 ~ 238 ms, 연결 전(180 ~ 218 ms)과 비슷한 수준
 
 ---
 
